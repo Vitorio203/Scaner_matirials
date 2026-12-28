@@ -1,0 +1,6 @@
+{
+  "name": "Scaner materiale",
+  "description": "Aplicație pentru producția de mobilă: scanare coduri QR, grupare materiale și operațiuni în masă.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
