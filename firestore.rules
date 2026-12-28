@@ -1,0 +1,303 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 48 && id.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(val) {
+      return val is string && val.size() >= 10 && val.size() <= 32 && val.matches('^\\d{2}\\.\\d{2}\\.\\d{4}$');
+    }
+
+    function isValidOptionalNumber(data, key) {
+      return !(key in data) || data[key] == null || data[key] is number;
+    }
+
+    function isRoomMember(roomId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidRoom(data, roomId) {
+      return data.keys().hasAll(['id', 'joinCode', 'name', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'joinCode', 'name', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == roomId && isValidRoomId(data.id) &&
+        data.joinCode is string && data.joinCode == roomId && isValidRoomId(data.joinCode) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, userId) {
+      return data.keys().hasAll(['userId', 'deviceName', 'role', 'joinedAt', 'lastSeenAt']) &&
+        data.keys().hasOnly(['userId', 'deviceName', 'role', 'joinedAt', 'lastSeenAt']) &&
+        data.userId is string && data.userId == userId && isValidId(data.userId) &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 60 &&
+        data.role is string && (data.role == 'owner' || data.role == 'member') &&
+        data.joinedAt is timestamp &&
+        data.lastSeenAt is timestamp;
+    }
+
+    function isValidGroup(data, groupId) {
+      return data.keys().hasAll([
+          'id',
+          'dateKey',
+          'name',
+          'materialPrefix',
+          'createdAt',
+          'updatedAt',
+          'preserveDimensionOrder',
+          'updatedBy',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'dateKey',
+          'name',
+          'materialPrefix',
+          'createdAt',
+          'updatedAt',
+          'preserveDimensionOrder',
+          'updatedBy',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.id is string && data.id == groupId && data.id.size() <= 120 && isValidId(data.id) &&
+        isValidDateKey(data.dateKey) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.materialPrefix is string && data.materialPrefix.size() >= 1 && data.materialPrefix.size() <= 250 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        data.preserveDimensionOrder is bool &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy) &&
+        data.serverCreatedAt is timestamp &&
+        data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidItem(data, itemId) {
+      return data.keys().hasAll([
+          'id',
+          'groupId',
+          'dateKey',
+          'rawQr',
+          'materialName',
+          'groupName',
+          'dimensionsDisplay',
+          'isValidFormat',
+          'scannedAt',
+          'updatedAt',
+          'used',
+          'updatedBy',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'groupId',
+          'dateKey',
+          'rawQr',
+          'materialName',
+          'groupName',
+          'firstDimension',
+          'secondDimension',
+          'maxDimension',
+          'minDimension',
+          'dimensionsDisplay',
+          'isValidFormat',
+          'scannedAt',
+          'updatedAt',
+          'used',
+          'updatedBy',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ]) &&
+        data.id is string && data.id == itemId && data.id.size() <= 120 && isValidId(data.id) &&
+        data.groupId is string && data.groupId.size() <= 120 && isValidId(data.groupId) &&
+        isValidDateKey(data.dateKey) &&
+        data.rawQr is string && data.rawQr.size() >= 1 && data.rawQr.size() <= 600 &&
+        data.materialName is string && data.materialName.size() <= 300 &&
+        data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 200 &&
+        isValidOptionalNumber(data, 'firstDimension') &&
+        isValidOptionalNumber(data, 'secondDimension') &&
+        isValidOptionalNumber(data, 'maxDimension') &&
+        isValidOptionalNumber(data, 'minDimension') &&
+        data.dimensionsDisplay is string && data.dimensionsDisplay.size() >= 1 && data.dimensionsDisplay.size() <= 300 &&
+        data.isValidFormat is bool &&
+        data.scannedAt is string && data.scannedAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        data.used is bool &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy) &&
+        data.serverCreatedAt is timestamp &&
+        data.serverUpdatedAt is timestamp;
+    }
+
+    // --- Shared Sync Rooms ---
+    match /rooms/{roomId} {
+      // Exact room lookup by join code (no PII stored in room metadata)
+      allow get: if isVerifiedUser() && isValidRoomId(roomId);
+      // Only allow owners to list their own rooms (prevents scraping)
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidRoomId(roomId) &&
+        isValidRoom(incoming(), roomId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+
+      allow update: if isVerifiedUser() &&
+        isValidRoomId(roomId) &&
+        isValidRoom(incoming(), roomId) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().id == existing().id &&
+        incoming().joinCode == existing().joinCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+
+      allow delete: if isVerifiedUser() &&
+        isValidRoomId(roomId) &&
+        existing().ownerId == request.auth.uid;
+
+      // --- Room Members (No PII) ---
+      match /members/{userId} {
+        allow get: if isVerifiedUser() && isValidRoomId(roomId) && isValidId(userId) &&
+          (userId == request.auth.uid || isRoomMember(roomId));
+        allow list: if isVerifiedUser() && isRoomMember(roomId);
+
+        allow create: if isVerifiedUser() &&
+          isValidRoomId(roomId) &&
+          isValidId(userId) &&
+          userId == request.auth.uid &&
+          isValidMember(incoming(), userId) &&
+          incoming().joinedAt == request.time &&
+          incoming().lastSeenAt == request.time &&
+          (
+            (incoming().role == 'owner' &&
+              getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid) ||
+            (incoming().role == 'member' &&
+              exists(/databases/$(database)/documents/rooms/$(roomId)))
+          );
+
+        allow update: if isVerifiedUser() &&
+          isValidRoomId(roomId) &&
+          isValidId(userId) &&
+          userId == request.auth.uid &&
+          isValidMember(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().role == existing().role &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().lastSeenAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'lastSeenAt']);
+
+        allow delete: if isVerifiedUser() &&
+          isValidRoomId(roomId) &&
+          isValidId(userId) &&
+          (userId == request.auth.uid ||
+            get(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid);
+      }
+
+      // --- Material Groups ---
+      match /groups/{groupId} {
+        allow get: if isVerifiedUser() && isValidRoomId(roomId) && isValidId(groupId) && isRoomMember(roomId);
+        allow list: if isVerifiedUser() && isRoomMember(roomId);
+
+        allow create: if isVerifiedUser() &&
+          isValidRoomId(roomId) &&
+          isValidId(groupId) &&
+          isValidGroup(incoming(), groupId) &&
+          incoming().serverCreatedAt == request.time &&
+          incoming().serverUpdatedAt == request.time &&
+          isRoomMember(roomId);
+
+        allow update: if isVerifiedUser() &&
+          isValidRoomId(roomId) &&
+          isValidId(groupId) &&
+          isValidGroup(incoming(), groupId) &&
+          isRoomMember(roomId) &&
+          incoming().id == existing().id &&
+          incoming().dateKey == existing().dateKey &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().serverCreatedAt == existing().serverCreatedAt &&
+          incoming().serverUpdatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'materialPrefix',
+            'preserveDimensionOrder',
+            'updatedAt',
+            'updatedBy',
+            'serverUpdatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser() && isValidRoomId(roomId) && isValidId(groupId) && isRoomMember(roomId);
+      }
+
+      // --- Material Items ---
+      match /items/{itemId} {
+        allow get: if isVerifiedUser() && isValidRoomId(roomId) && isValidId(itemId) && isRoomMember(roomId);
+        allow list: if isVerifiedUser() && isRoomMember(roomId);
+
+        allow create: if isVerifiedUser() &&
+          isValidRoomId(roomId) &&
+          isValidId(itemId) &&
+          isValidItem(incoming(), itemId) &&
+          incoming().serverCreatedAt == request.time &&
+          incoming().serverUpdatedAt == request.time &&
+          isRoomMember(roomId) &&
+          (exists(/databases/$(database)/documents/rooms/$(roomId)/groups/$(incoming().groupId)) ||
+            existsAfter(/databases/$(database)/documents/rooms/$(roomId)/groups/$(incoming().groupId)));
+
+        allow update: if isVerifiedUser() &&
+          isValidRoomId(roomId) &&
+          isValidId(itemId) &&
+          isValidItem(incoming(), itemId) &&
+          isRoomMember(roomId) &&
+          incoming().id == existing().id &&
+          incoming().groupId == existing().groupId &&
+          incoming().dateKey == existing().dateKey &&
+          incoming().scannedAt == existing().scannedAt &&
+          incoming().serverCreatedAt == existing().serverCreatedAt &&
+          incoming().serverUpdatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'used',
+            'dimensionsDisplay',
+            'updatedAt',
+            'updatedBy',
+            'serverUpdatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser() && isValidRoomId(roomId) && isValidId(itemId) && isRoomMember(roomId);
+      }
+    }
+  }
+}

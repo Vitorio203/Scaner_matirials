@@ -4,6 +4,8 @@ import {
   Check,
   ChevronsDownUp,
   ChevronsUpDown,
+  Cloud,
+  CloudOff,
   Eye,
   EyeOff,
   FileJson,
@@ -17,10 +19,10 @@ import {
   Trash2,
   Undo2,
   Upload,
-  Wifi,
-  WifiOff,
   X,
 } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { auth } from './firebase';
 import {
   DeleteModalState,
   MaterialGroup,
@@ -41,18 +43,22 @@ import {
 import { loadAppState, saveAppState } from './utils/storage';
 import { exportToJson, exportToTxt, importFromFile } from './utils/exportImport';
 import {
-  buildApiBase,
   loadSyncConfig,
   mergeGroupsIdempotent,
   mergeItemsIdempotent,
-  normalizeServerUrl,
-  performFullSync,
-  pushMultipleItems,
-  pushSingleGroup,
-  pushSingleItem,
   sanitizeRoomCode,
   saveSyncConfig,
 } from './utils/syncClient';
+import {
+  ensureRoomMembership,
+  performCloudFullSync,
+  pushCloudGroup,
+  pushCloudMultipleItems,
+  pushCloudSingleItem,
+  signInWithGoogle,
+  signOutGoogle,
+  subscribeToCloudRoom,
+} from './utils/cloudSync';
 import { GroupBlock } from './components/GroupBlock';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { QrScannerModal } from './components/QrScannerModal';
@@ -125,7 +131,10 @@ export default function App() {
   // Delete confirmation dialog state
   const [deleteModal, setDeleteModal] = useState<DeleteModalState>({ type: 'none' });
 
-  // LAN sync state
+  // Cloud sync & Firebase Auth state
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
   const [syncConfig, setSyncConfig] = useState<SyncConfig>(() => loadSyncConfig());
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncConnectionState, setSyncConnectionState] =
@@ -134,6 +143,7 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [sendingItemId, setSendingItemId] = useState<string | null>(null);
   const syncConfigRef = useRef<SyncConfig>(syncConfig);
+  const pendingPairingRoomRef = useRef<string | null>(null);
 
   // Toast feedback
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -249,14 +259,24 @@ export default function App() {
     setItems(mergedItems);
   };
 
+  // Subscribe to Firebase Auth state
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
   const executeFullSyncWithConfig = async (
     targetConfig: SyncConfig,
     silent = false
   ) => {
     setIsSyncing(true);
     try {
-      const response = await performFullSync(
-        targetConfig,
+      const response = await performCloudFullSync(
+        targetConfig.roomId,
+        targetConfig.deviceName,
         groupsRef.current,
         itemsRef.current
       );
@@ -264,20 +284,22 @@ export default function App() {
       setSyncPeers(response.peers || []);
       const syncedConfig: SyncConfig = {
         ...targetConfig,
+        roomId: response.roomId,
+        serverUrl: '',
         paired: true,
         lastSyncedAt: response.updatedAt || new Date().toISOString(),
       };
       syncConfigRef.current = syncedConfig;
       setSyncConfig(syncedConfig);
       if (!silent) {
-        showToast('success', `Sincronizat cu camera ${targetConfig.roomId}.`);
+        showToast('success', `Sincronizat cu camera ${response.roomId}.`);
       }
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // Support instant pairing via URL query parameters (?syncRoom=...&syncServer=...)
+  // Support instant pairing via URL query parameter (?syncRoom=...)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
@@ -285,7 +307,6 @@ export default function App() {
     if (!roomParam) return;
     const cleanedRoom = sanitizeRoomCode(roomParam);
     if (cleanedRoom.length < 3) return;
-    const serverParam = params.get('syncServer') || '';
 
     params.delete('syncRoom');
     params.delete('syncServer');
@@ -296,171 +317,112 @@ export default function App() {
     const pairedConfig: SyncConfig = {
       ...syncConfigRef.current,
       roomId: cleanedRoom,
-      serverUrl: normalizeServerUrl(serverParam),
+      serverUrl: '',
       paired: true,
     };
     syncConfigRef.current = pairedConfig;
     setSyncConfig(pairedConfig);
-
-    executeFullSyncWithConfig(pairedConfig, false).catch(() => {
-      showToast(
-        'error',
-        `Asociat cu camera ${cleanedRoom}, dar serverul nu a răspuns încă.`
-      );
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    pendingPairingRoomRef.current = cleanedRoom;
   }, []);
 
-  // Live SSE stream subscription when paired and auto-sync is enabled
+  // Complete URL pairing once Firebase Auth is ready
   useEffect(() => {
-    if (!syncConfig.paired || !syncConfig.roomId || !syncConfig.autoSync || !isOnline) {
+    if (!authReady) return;
+    const pendingRoom = pendingPairingRoomRef.current;
+    if (!pendingRoom) return;
+    pendingPairingRoomRef.current = null;
+
+    if (!authUser) {
+      setSyncModalOpen(true);
+      showToast('info', `Conectați-vă cu Google pentru a intra în camera ${pendingRoom}.`);
+      return;
+    }
+
+    executeFullSyncWithConfig(
+      { ...syncConfigRef.current, roomId: pendingRoom, paired: true },
+      false
+    ).catch(() => {
+      setSyncModalOpen(true);
+      showToast('error', `Nu s-a putut sincroniza cu camera ${pendingRoom}.`);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, authUser]);
+
+  // Live Firestore room subscription (gated on authReady + authUser)
+  const uid = authUser?.uid;
+  useEffect(() => {
+    if (
+      !authReady ||
+      !uid ||
+      !syncConfig.paired ||
+      !syncConfig.roomId ||
+      !syncConfig.autoSync ||
+      !isOnline
+    ) {
       setSyncConnectionState('disconnected');
       setSyncPeers([]);
       return;
     }
 
-    const base = buildApiBase(syncConfig.serverUrl);
-    const params = new URLSearchParams({
-      room: syncConfig.roomId,
-      clientId: syncConfig.clientId,
-      deviceName: syncConfig.deviceName,
-    });
-    const streamUrl = `${base}/stream?${params.toString()}`;
-
+    let cancelled = false;
+    let unsubscribeRoom: (() => void) | null = null;
     setSyncConnectionState('connecting');
-    const source = new EventSource(streamUrl);
 
-    source.onopen = () => {
-      setSyncConnectionState('connected');
-    };
-
-    source.onerror = () => {
-      setSyncConnectionState('disconnected');
-    };
-
-    source.addEventListener('sync:presence', (event) => {
-      try {
-        const data = JSON.parse((event as MessageEvent).data) as {
-          peers?: SyncPeerInfo[];
-        };
-        if (Array.isArray(data.peers)) {
-          setSyncPeers(data.peers);
+    ensureRoomMembership(syncConfig.roomId, syncConfig.deviceName)
+      .then((verifiedRoomId) => {
+        if (cancelled) return;
+        unsubscribeRoom = subscribeToCloudRoom(verifiedRoomId, {
+          onGroups: (remoteGroups) => {
+            if (cancelled) return;
+            applyRemoteMerge(remoteGroups, []);
+            setSyncConnectionState('connected');
+          },
+          onItems: (remoteItems, changedCount, isInitial) => {
+            if (cancelled) return;
+            applyRemoteMerge([], remoteItems);
+            setSyncConnectionState('connected');
+            setSyncConfig((prev) => ({
+              ...prev,
+              lastSyncedAt: new Date().toISOString(),
+            }));
+            if (!isInitial && changedCount > 0) {
+              vibrateDevice([40, 30, 40]);
+              showToast(
+                'success',
+                changedCount === 1
+                  ? '1 material actualizat din sincronizare.'
+                  : `${changedCount} materiale actualizate din sincronizare.`
+              );
+            }
+          },
+          onPeers: (peers) => {
+            if (cancelled) return;
+            setSyncPeers(peers);
+          },
+          onError: () => {
+            if (cancelled) return;
+            setSyncConnectionState('disconnected');
+          },
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSyncConnectionState('disconnected');
         }
-      } catch {
-        // Ignore malformed event
-      }
-    });
-
-    source.addEventListener('sync:full-updated', (event) => {
-      try {
-        const data = JSON.parse((event as MessageEvent).data) as {
-          groups?: MaterialGroup[];
-          items?: MaterialItem[];
-          fromClientId?: string;
-          fromDeviceName?: string;
-          updatedAt?: string;
-        };
-        if (data.fromClientId === syncConfigRef.current.clientId) return;
-        applyRemoteMerge(data.groups || [], data.items || []);
-        setSyncConfig((prev) => ({
-          ...prev,
-          lastSyncedAt: data.updatedAt || new Date().toISOString(),
-        }));
-        vibrateDevice(40);
-        showToast(
-          'info',
-          `Sincronizare primită de la ${data.fromDeviceName || 'alt dispozitiv'}.`
-        );
-      } catch {
-        // Ignore malformed event
-      }
-    });
-
-    source.addEventListener('sync:item-pushed', (event) => {
-      try {
-        const data = JSON.parse((event as MessageEvent).data) as {
-          item?: MaterialItem;
-          group?: MaterialGroup | null;
-          fromClientId?: string;
-          fromDeviceName?: string;
-          updatedAt?: string;
-        };
-        if (data.fromClientId === syncConfigRef.current.clientId) return;
-        if (!data.item) return;
-        applyRemoteMerge(data.group ? [data.group] : [], [data.item]);
-        setSyncConfig((prev) => ({
-          ...prev,
-          lastSyncedAt: data.updatedAt || new Date().toISOString(),
-        }));
-        vibrateDevice([40, 30, 40]);
-        showToast(
-          'success',
-          `Primit ${data.item.dimensionsDisplay} (${data.fromDeviceName || 'LAN'})`
-        );
-      } catch {
-        // Ignore malformed event
-      }
-    });
-
-    source.addEventListener('sync:items-pushed', (event) => {
-      try {
-        const data = JSON.parse((event as MessageEvent).data) as {
-          items?: MaterialItem[];
-          groups?: MaterialGroup[];
-          fromClientId?: string;
-          fromDeviceName?: string;
-          updatedAt?: string;
-        };
-        if (data.fromClientId === syncConfigRef.current.clientId) return;
-        if (!Array.isArray(data.items) || data.items.length === 0) return;
-        applyRemoteMerge(data.groups || [], data.items);
-        setSyncConfig((prev) => ({
-          ...prev,
-          lastSyncedAt: data.updatedAt || new Date().toISOString(),
-        }));
-        vibrateDevice([40, 30, 40]);
-        showToast(
-          'success',
-          `Primite ${data.items.length} materiale (${data.fromDeviceName || 'LAN'})`
-        );
-      } catch {
-        // Ignore malformed event
-      }
-    });
-
-    source.addEventListener('sync:group-pushed', (event) => {
-      try {
-        const data = JSON.parse((event as MessageEvent).data) as {
-          group?: MaterialGroup;
-          fromClientId?: string;
-          fromDeviceName?: string;
-          updatedAt?: string;
-        };
-        if (data.fromClientId === syncConfigRef.current.clientId) return;
-        if (!data.group) return;
-        applyRemoteMerge([data.group], []);
-        setSyncConfig((prev) => ({
-          ...prev,
-          lastSyncedAt: data.updatedAt || new Date().toISOString(),
-        }));
-        showToast(
-          'info',
-          `Grup nou „${data.group.name}” (${data.fromDeviceName || 'LAN'})`
-        );
-      } catch {
-        // Ignore malformed event
-      }
-    });
+      });
 
     return () => {
-      source.close();
+      cancelled = true;
+      if (unsubscribeRoom) {
+        unsubscribeRoom();
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    authReady,
+    uid,
     syncConfig.paired,
     syncConfig.roomId,
-    syncConfig.serverUrl,
-    syncConfig.clientId,
     syncConfig.deviceName,
     syncConfig.autoSync,
     isOnline,
@@ -689,8 +651,8 @@ export default function App() {
       `Grupul „${clonedGroup.name}” a fost clonat gol pentru azi (${todayKey}).`
     );
 
-    if (syncConfigRef.current.paired && syncConnectionState === 'connected') {
-      pushSingleGroup(syncConfigRef.current, clonedGroup).catch(() => {
+    if (auth.currentUser && syncConfigRef.current.paired && syncConnectionState === 'connected') {
+      pushCloudGroup(syncConfigRef.current.roomId, clonedGroup).catch(() => {
         // Ignore silent push error; user can sync manually later
       });
     }
@@ -746,9 +708,31 @@ export default function App() {
     setResetSwipeSignal((s) => s + 1);
   };
 
+  const handleGoogleSignIn = async () => {
+    setAuthBusy(true);
+    try {
+      await signInWithGoogle();
+      showToast('success', 'Conectat cu contul Google.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    setAuthBusy(true);
+    try {
+      await signOutGoogle();
+      setSyncConnectionState('disconnected');
+      setSyncPeers([]);
+      showToast('info', 'Deconectat din contul Google.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   const handleSendSingleItem = async (item: MaterialItem) => {
     const cfg = syncConfigRef.current;
-    if (!cfg.paired || !cfg.roomId) {
+    if (!auth.currentUser || !cfg.paired || !cfg.roomId) {
       setSyncModalOpen(true);
       return;
     }
@@ -756,19 +740,15 @@ export default function App() {
     setSendingItemId(item.id);
     try {
       const parentGroup = groupsRef.current.find((g) => g.id === item.groupId);
-      const res = await pushSingleItem(cfg, item, parentGroup);
-      setSyncPeers(res.peers || []);
+      await pushCloudSingleItem(cfg.roomId, item, parentGroup);
       setSyncConfig((prev) => ({
         ...prev,
-        lastSyncedAt: res.updatedAt || new Date().toISOString(),
+        lastSyncedAt: new Date().toISOString(),
       }));
       vibrateDevice(35);
       showToast('success', `Trimis ${item.dimensionsDisplay} în camera ${cfg.roomId}.`);
-    } catch (err) {
-      showToast(
-        'error',
-        err instanceof Error ? err.message : 'Eroare la trimiterea materialului.'
-      );
+    } catch {
+      showToast('error', 'Eroare la trimiterea materialului. Verificați conexiunea.');
     } finally {
       setSendingItemId(null);
     }
@@ -776,7 +756,7 @@ export default function App() {
 
   const handleBulkSend = async () => {
     const cfg = syncConfigRef.current;
-    if (!cfg.paired || !cfg.roomId) {
+    if (!auth.currentUser || !cfg.paired || !cfg.roomId) {
       setSyncModalOpen(true);
       return;
     }
@@ -788,11 +768,10 @@ export default function App() {
 
     setIsSyncing(true);
     try {
-      const res = await pushMultipleItems(cfg, itemsToSend, groupsToSend);
-      setSyncPeers(res.peers || []);
+      await pushCloudMultipleItems(cfg.roomId, itemsToSend, groupsToSend);
       setSyncConfig((prev) => ({
         ...prev,
-        lastSyncedAt: res.updatedAt || new Date().toISOString(),
+        lastSyncedAt: new Date().toISOString(),
       }));
       setSelectedIds(new Set());
       vibrateDevice(35);
@@ -802,11 +781,8 @@ export default function App() {
           ? `1 material trimis în camera ${cfg.roomId}.`
           : `${itemsToSend.length} materiale trimise în camera ${cfg.roomId}.`
       );
-    } catch (err) {
-      showToast(
-        'error',
-        err instanceof Error ? err.message : 'Eroare la trimiterea materialelor.'
-      );
+    } catch {
+      showToast('error', 'Eroare la trimiterea materialelor. Verificați conexiunea.');
     } finally {
       setIsSyncing(false);
     }
@@ -828,7 +804,7 @@ export default function App() {
     setSyncConfig((prev) => ({ ...prev, paired: false }));
     setSyncConnectionState('disconnected');
     setSyncPeers([]);
-    showToast('info', 'Asocierea pentru sincronizare a fost deconectată.');
+    showToast('info', 'Camera de sincronizare a fost deconectată.');
   };
 
   const handleRequestDeleteItem = (item: MaterialItem) => {
@@ -1127,28 +1103,28 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSyncModalOpen(true)}
-              aria-label="Sincronizare rețea locală"
+              aria-label="Sincronizare dispozitive"
               title={
-                syncConnectionState === 'connected'
+                syncConnectionState === 'connected' && authUser
                   ? `Sincronizat (${syncConfig.roomId})`
                   : syncConfig.paired
                   ? `Asociat (${syncConfig.roomId})`
-                  : 'Sincronizare rețea locală'
+                  : 'Sincronizare dispozitive'
               }
               className={`relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                syncConnectionState === 'connected'
+                syncConnectionState === 'connected' && authUser
                   ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
                   : syncConfig.paired
                   ? 'text-[#5D6E79] hover:bg-slate-100'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
-              {syncConfig.paired && syncConnectionState !== 'connected' ? (
-                <WifiOff className="w-5 h-5" />
+              {syncConfig.paired && (syncConnectionState !== 'connected' || !authUser) ? (
+                <CloudOff className="w-5 h-5" />
               ) : (
-                <Wifi className="w-5 h-5" />
+                <Cloud className="w-5 h-5" />
               )}
-              {syncConnectionState === 'connected' && (
+              {syncConnectionState === 'connected' && authUser && (
                 <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-emerald-500" />
               )}
             </button>
@@ -1611,14 +1587,26 @@ export default function App() {
         onScanSuccess={addNewRecordFromRawQr}
       />
 
-      {/* LAN Sync Configuration & Pairing Modal */}
+      {/* Cloud Room Sync Configuration & Pairing Modal */}
       <SyncModal
         open={syncModalOpen}
         config={syncConfig}
+        authUser={
+          authUser
+            ? {
+                uid: authUser.uid,
+                email: authUser.email,
+                displayName: authUser.displayName,
+              }
+            : null
+        }
+        authBusy={authBusy}
         connectionState={syncConnectionState}
         peers={syncPeers}
         syncing={isSyncing}
         onClose={() => setSyncModalOpen(false)}
+        onSignIn={handleGoogleSignIn}
+        onSignOut={handleGoogleSignOut}
         onConnectAndSync={handleConnectAndSync}
         onFullSyncNow={handleFullSyncNow}
         onUpdateConfig={handleUpdateSyncConfig}

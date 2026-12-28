@@ -1,0 +1,258 @@
+{
+  "entities": {
+    "SyncRoom": {
+      "title": "SyncRoom",
+      "description": "Shared synchronization room connecting phones and PCs for Scaner materiale.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 48,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "joinCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 48,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "joinCode", "name", "ownerId", "createdAt", "updatedAt"]
+    },
+    "RoomMember": {
+      "title": "RoomMember",
+      "description": "Authenticated device membership in a shared room (no PII stored).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "member"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "deviceName", "role", "joinedAt", "lastSeenAt"]
+    },
+    "MaterialGroupDoc": {
+      "title": "MaterialGroupDoc",
+      "description": "Synchronized material group within a room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^\\d{2}\\.\\d{2}\\.\\d{4}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "materialPrefix": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "preserveDimensionOrder": {
+          "type": "boolean"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "dateKey",
+        "name",
+        "materialPrefix",
+        "createdAt",
+        "updatedAt",
+        "preserveDimensionOrder",
+        "updatedBy",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "MaterialItemDoc": {
+      "title": "MaterialItemDoc",
+      "description": "Synchronized scanned or manually added material row within a room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^\\d{2}\\.\\d{2}\\.\\d{4}$"
+        },
+        "rawQr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "materialName": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "firstDimension": {
+          "type": "number"
+        },
+        "secondDimension": {
+          "type": "number"
+        },
+        "maxDimension": {
+          "type": "number"
+        },
+        "minDimension": {
+          "type": "number"
+        },
+        "dimensionsDisplay": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "isValidFormat": {
+          "type": "boolean"
+        },
+        "scannedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "used": {
+          "type": "boolean"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "groupId",
+        "dateKey",
+        "rawQr",
+        "materialName",
+        "groupName",
+        "dimensionsDisplay",
+        "isValidFormat",
+        "scannedAt",
+        "updatedAt",
+        "used",
+        "updatedBy",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/SyncRoom" },
+      "description": "Shared sync room metadata keyed by uppercase room code."
+    },
+    "/rooms/{roomId}/members/{userId}": {
+      "schema": { "$ref": "#/entities/RoomMember" },
+      "description": "Authenticated members belonging to the room (no PII)."
+    },
+    "/rooms/{roomId}/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/MaterialGroupDoc" },
+      "description": "Material groups synchronized inside the room."
+    },
+    "/rooms/{roomId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/MaterialItemDoc" },
+      "description": "Individual scanned material records synchronized inside the room."
+    }
+  }
+}
